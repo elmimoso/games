@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Sheaf Simulation (v2)</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Load p5.js libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/addons/p5.dom.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/addons/p5.sound.js"></script>
+
+    <style>
+        /* Basic page styling */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0a0a14; /* COLOR_BG */
+            color: #e6e6e6; /* COLOR_TEXT */
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 1rem;
+        }
+        main {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        #controls-container {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 1.5rem;
+            padding: 1rem;
+            background-color: #1a1a2e;
+            border-radius: 8px;
+            margin-bottom: 1rem;
+            width: 1200px;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.25rem;
+        }
+        .control-group label {
+            font-size: 0.75rem;
+            color: #aaa;
+        }
+        .control-group button {
+            background-color: #0096ff;
+            color: white;
+            border: none;
+            padding: 0.5rem 1rem;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        .control-group button:hover {
+            background-color: #007acc;
+        }
+        #info-container {
+            display: flex;
+            justify-content: space-between;
+            width: 1200px;
+            margin-top: 1rem;
+            padding: 1rem;
+            background-color: #1a1a2e;
+            border-radius: 8px;
+            font-size: 0.875rem;
+            gap: 1rem;
+        }
+        #legend-info, #probe-info {
+            flex-basis: 50%;
+            min-height: 200px;
+        }
+        #probe-info {
+            border-left: 1px solid #444;
+            padding-left: 1rem;
+        }
+        h3 {
+            font-size: 1.1rem;
+            font-weight: 600;
+            color: #0096ff; /* COLOR_TEXT_HEADER */
+            margin-bottom: 0.5rem;
+        }
+        li {
+            margin-left: 1.25rem;
+            list-style-type: disc;
+            margin-bottom: 0.25rem;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 p-4">
+    <h1 class="text-3xl font-bold mb-2">Interactive Sheaf Simulation (v2.0)</h1>
+    <p class="mb-4 text-gray-400">Now with "God Mode" controls, mouse interaction, and audio-visual feedback.</p>
+    
+    <main>
+        <!-- Sliders and Buttons will be added here by p5.js -->
+        <div id="controls-container"></div>
+        <!-- The p5.js canvas will be attached here -->
+        <div id="canvas-container"></div>
+        <!-- Info boxes will be populated by p5.js -->
+        <div id="info-container">
+            <div id="legend-info"></div>
+            <div id="probe-info"></div>
+        </div>
+    </main>
+
+    <script>
+        // --- Constants ---
+        const CANVAS_WIDTH = 1200;
+        const CANVAS_HEIGHT = 600;
+        const GRID_SIZE = 15;
+        const AGENT_RADIUS = 8; // <<< FIX: Added this missing constant
+        
+        // Dynamic map dimensions
+        const MAP_AREA_WIDTH = (CANVAS_WIDTH / 2) - 100; // 50px padding on each side
+        const MAP_AREA_HEIGHT = CANVAS_HEIGHT - 100;     // 50px padding top/bottom
+        
+        const GRID_WIDTH = Math.floor(MAP_AREA_WIDTH / GRID_SIZE);
+        const GRID_HEIGHT = Math.floor(MAP_AREA_HEIGHT / GRID_SIZE);
+        
+        const MAP_WIDTH_PX = GRID_WIDTH * GRID_SIZE;
+        const MAP_HEIGHT_PX = GRID_HEIGHT * GRID_SIZE;
+        
+        const MAP_OFFSET = { x: 50, y: 50 };
+        const KNOWLEDGE_OFFSET = { x: MAP_OFFSET.x + MAP_WIDTH_PX + 100, y: 50 };
+
+        // Colors (initialized in setup)
+        let COLOR_BG, COLOR_WALL, COLOR_EMPTY, COLOR_SEDIMENT, COLOR_UNKNOWN, 
+            COLOR_INCONSISTENT, COLOR_AGENT, COLOR_AGENT_RANGE, COLOR_TEXT, 
+            COLOR_TEXT_HEADER, COLOR_PROBE, COLOR_FAULTY_AGENT;
+
+        // Map Data Types
+        const TYPE_EMPTY = 0;
+        const TYPE_WALL = 1;
+        const TYPE_SEDIMENT = 2;
+
+        // --- Global Simulation State ---
+        let caveMap, sheafKnowledge;
+        let agents = [];
+        let yonedaProbePos = null;
+        let draggingAgent = null;
+
+        // --- DOM Elements ---
+        let sliderAgents, sliderFaulty, sliderRadius, sliderSpeed;
+        let btnPause, btnRestart, btnToggleFaulty;
+        let legendInfoDiv, probeInfoDiv;
+
+        // --- State Flags ---
+        let isPaused = false;
+        let showFaulty = false;
+        
+        // --- Audio ---
+        let blipSound, errorSound;
+        let lastInconsistencyCount = 0;
+        let lastGermCount = 0;
+        let DATA_FADE_TIME = 5000; // 5 seconds
+
+        /**
+         * Represents the "Ground Truth" of the cave (The Space X).
+         */
+        class CaveMap {
+            constructor(width, height, gridSize) {
+                this.width = width;
+                this.height = height;
+                this.gridSize = gridSize;
+                this.grid = this._generateMap();
+                this.surface = createGraphics(this.width * this.gridSize, this.height * this.gridSize);
+                this._renderSurface();
+            }
+
+            _generateMap() {
+                // ... (Same as v1) ...
+                let grid = Array(this.height).fill(0).map(() => Array(this.width).fill(TYPE_EMPTY));
+                for (let y = 0; y < this.height; y++) {
+                    for (let x = 0; x < this.width; x++) {
+                        if (random() < 0.45) grid[y][x] = TYPE_WALL;
+                    }
+                }
+                for (let i = 0; i < 3; i++) {
+                    let newGrid = grid.map(arr => arr.slice());
+                    for (let y = 1; y < this.height - 1; y++) {
+                        for (let x = 1; x < this.width - 1; x++) {
+                            let walls = 0;
+                            for (let dy = -1; dy <= 1; dy++) {
+                                for (let dx = -1; dx <= 1; dx++) {
+                                    if (grid[y + dy][x + dx] === TYPE_WALL) walls++;
+                                }
+                            }
+                            if (walls > 5) newGrid[y][x] = TYPE_WALL;
+                            else if (walls < 4) newGrid[y][x] = TYPE_EMPTY;
+                        }
+                    }
+                    grid = newGrid;
+                }
+                for (let i = 0; i < this.width * this.height * 0.1; i++) {
+                    let x = floor(random(this.width));
+                    let y = floor(random(this.height));
+                    if (grid[y][x] === TYPE_EMPTY) grid[y][x] = TYPE_SEDIMENT;
+                }
+                return grid;
+            }
+
+            _renderSurface() {
+                this.surface.noStroke();
+                for (let y = 0; y < this.height; y++) {
+                    for (let x = 0; x < this.width; x++) {
+                        let cellType = this.grid[y][x];
+                        let c = (cellType === TYPE_WALL) ? COLOR_WALL : 
+                                (cellType === TYPE_SEDIMENT) ? COLOR_SEDIMENT : COLOR_EMPTY;
+                        this.surface.fill(c);
+                        this.surface.rect(x * this.gridSize, y * this.gridSize, this.gridSize, this.gridSize);
+                    }
+                }
+            }
+            
+            // New method for "painting"
+            setData(gx, gy, type) {
+                if (gx >= 0 && gx < this.width && gy >= 0 && gy < this.height) {
+                    this.grid[gy][gx] = type;
+                    // Re-draw the single dirty rect on the surface
+                    let c = (type === TYPE_WALL) ? COLOR_WALL : 
+                            (type === TYPE_SEDIMENT) ? COLOR_SEDIMENT : COLOR_EMPTY;
+                    this.surface.noStroke();
+                    this.surface.fill(c);
+                    this.surface.rect(gx * this.gridSize, gy * this.gridSize, this.gridSize, this.gridSize);
+                }
+            }
+
+            getData(x, y) {
+                if (x >= 0 && x < this.width && y >= 0 && y < this.height) {
+                    return this.grid[y][x];
+                }
+                return null;
+            }
+
+            draw(offsetX, offsetY) {
+                image(this.surface, offsetX, offsetY);
+            }
+        }
+
+        /**
+         * Represents an agent (a local section).
+         */
+        class Agent {
+            constructor(id, x, y, mapWidthPx, mapHeightPx, gridSize, isFaulty = false) {
+                this.id = id;
+                this.x = x;
+                this.y = y;
+                this.mapWidthPx = mapWidthPx;
+                this.mapHeightPx = mapHeightPx;
+                this.gridSize = gridSize;
+                this.sensorRadius = sliderRadius.value(); // Read from slider
+                this.sensorRadiusGrid = this.sensorRadius / gridSize;
+                this.isFaulty = isFaulty;
+                this.dx = random(-sliderSpeed.value(), sliderSpeed.value());
+                this.dy = random(-sliderSpeed.value(), sliderSpeed.value());
+                this.localSection = new Map();
+                this.trail = []; // For visual trails
+                this.speed = sliderSpeed.value();
+            }
+
+            update() {
+                // Update parameters from sliders
+                this.speed = sliderSpeed.value();
+                this.sensorRadius = sliderRadius.value();
+                this.sensorRadiusGrid = this.sensorRadius / this.gridSize;
+
+                // Simple wall bounce
+                if (this.x + this.dx < 0 || this.x + this.dx > this.mapWidthPx) this.dx *= -1;
+                if (this.y + this.dy < 0 || this.y + this.dy > this.mapHeightPx) this.dy *= -1;
+                
+                // Add some randomness to direction
+                if (random() < 0.05) {
+                    this.dx = random(-this.speed, this.speed);
+                    this.dy = random(-this.speed, this.speed);
+                }
+
+                this.x += this.dx;
+                this.y += this.dy;
+
+                // Update trail
+                this.trail.push(createVector(this.x, this.y));
+                if (this.trail.length > 30) {
+                    this.trail.splice(0, 1);
+                }
+            }
+
+            scan(caveMap) {
+                this.localSection.clear();
+                let cxGrid = floor(this.x / this.gridSize);
+                let cyGrid = floor(this.y / this.gridSize);
+
+                for (let r = -this.sensorRadiusGrid; r <= this.sensorRadiusGrid; r++) {
+                    for (let c = -this.sensorRadiusGrid; c <= this.sensorRadiusGrid; c++) {
+                        if (c * c + r * r <= this.sensorRadiusGrid ** 2) {
+                            let gx = cxGrid + c;
+                            let gy = cyGrid + r;
+                            let data = caveMap.getData(gx, gy);
+                            
+                            if (data !== null) {
+                                if (this.isFaulty && random() < 0.01) { // Fault probability
+                                    data = random([TYPE_EMPTY, TYPE_WALL, TYPE_SEDIMENT]);
+                                }
+                                this.localSection.set(`${gx},${gy}`, data);
+                            }
+                        }
+                    }
+                }
+                return this.localSection;
+            }
+
+            draw(offsetX, offsetY) {
+                // Draw trail
+                noFill();
+                strokeWeight(1);
+                let trailColor = color(COLOR_AGENT);
+                beginShape();
+                for (let i = 0; i < this.trail.length; i++) {
+                    let p = this.trail[i];
+                    trailColor.setAlpha(map(i, 0, this.trail.length, 0, 50)); // Fade out
+                    stroke(trailColor);
+                    vertex(offsetX + p.x, offsetY + p.y);
+                }
+                endShape();
+                
+                // Draw range
+                fill(COLOR_AGENT_RANGE);
+                noStroke();
+                circle(offsetX + this.x, offsetY + this.y, this.sensorRadius * 2);
+
+                // Draw agent
+                let agentColor = (showFaulty && this.isFaulty) ? COLOR_FAULTY_AGENT : COLOR_AGENT;
+                fill(agentColor);
+                stroke(COLOR_TEXT);
+                strokeWeight(1);
+                circle(offsetX + this.x, offsetY + this.y, AGENT_RADIUS * 2);
+            }
+            
+            isClicked(mx, my, offsetX, offsetY) {
+                return dist(mx, my, this.x + offsetX, this.y + offsetY) < AGENT_RADIUS * 2;
+            }
+        }
+
+        /**
+         * Represents the "Effective Topos" E_sigma (The Global Section).
+         */
+        class SheafKnowledge {
+            constructor(width, height, gridSize) {
+                this.width = width;
+                this.height = height;
+                this.gridSize = gridSize;
+                
+                this.globalSection = new Map(); // Gamma(U, F)
+                this.inconsistencies = new Set(); // Obstructions
+                this.stalkData = new Map(); // F_p
+                this.computedGerms = new Map(); // [s]_p (now stores {data, timestamp})
+                
+                this.surface = createGraphics(this.width * this.gridSize, this.height * this.gridSize);
+            }
+
+            updateKnowledge(allLocalSections) {
+                this.stalkData.clear();
+                this.inconsistencies.clear();
+                
+                let oldGermCount = this.computedGerms.size;
+                // Don't clear computedGerms, so we can preserve timestamps
+                let newComputedGerms = new Map();
+                
+                // 1. Build the Stalks
+                for (const [agentId, section] of allLocalSections.entries()) {
+                    for (const [pKey, data] of section.entries()) {
+                        if (!this.stalkData.has(pKey)) {
+                            this.stalkData.set(pKey, []);
+                        }
+                        this.stalkData.get(pKey).push({ agentId, data });
+                    }
+                }
+
+                // 2. Compute Germs and find Obstructions
+                for (const [pKey, germs] of this.stalkData.entries()) {
+                    if (germs.length === 0) continue;
+
+                    let dataVotes = germs.map(g => g.data);
+                    let uniqueVotes = new Set(dataVotes);
+                    
+                    let data;
+                    if (uniqueVotes.size > 1) {
+                        this.inconsistencies.add(pKey);
+                        data = "inconsistent";
+                    } else {
+                        data = dataVotes[0];
+                    }
+                    
+                    // Store with timestamp
+                    newComputedGerms.set(pKey, { data: data, timestamp: millis() });
+                }
+
+                // Overwrite old germs with new, preserving timestamps for non-updated germs
+                // ** FIX: Replaced spread syntax with a more compatible loop **
+                let mergedGerms = new Map(this.computedGerms);
+                for (let [pKey, germ] of newComputedGerms.entries()) {
+                    mergedGerms.set(pKey, germ);
+                }
+                this.computedGerms = mergedGerms;
+                
+                // 3. The Global Section
+                this.globalSection.clear();
+                for (const [pKey, germ] of this.computedGerms.entries()) {
+                    if (germ.data !== "inconsistent") {
+                        this.globalSection.set(pKey, germ);
+                    }
+                }
+                
+                // 4. Trigger Audio Cues
+                if (this.inconsistencies.size > lastInconsistencyCount) {
+                    // "Play" the sound by setting amplitude with a fade-out
+                    errorSound.amp(0.15, 0.05); // Ramp up to 0.15 amp over 0.05s
+                    errorSound.amp(0, 0.2, 0.1);   // Fade to 0 over 0.2s, after a 0.1s delay
+                }
+                if (this.computedGerms.size > oldGermCount || 
+                   (this.computedGerms.size > 0 && lastGermCount == 0)) {
+                    // "Play" the sound
+                    blipSound.amp(0.1, 0.05); // Ramp up to 0.1 amp
+                    blipSound.amp(0, 0.2, 0.1);  // Fade to 0
+                }
+                lastInconsistencyCount = this.inconsistencies.size;
+                lastGermCount = this.computedGerms.size;
+            }
+
+            getStalkAt(pKey) {
+                return this.stalkData.get(pKey) || [];
+            }
+
+            getGermAt(pKey) {
+                return this.computedGerms.get(pKey);
+            }
+
+            renderSurface() {
+                this.surface.background(COLOR_UNKNOWN);
+                this.surface.noStroke();
+
+                // Draw the global section
+                for (const [pKey, germ] of this.globalSection.entries()) {
+                    let [x, y] = pKey.split(',').map(Number);
+                    
+                    let c;
+                    if (germ.data === TYPE_WALL) c = color(COLOR_WALL);
+                    else if (germ.data === TYPE_SEDIMENT) c = color(COLOR_SEDIMENT);
+                    else c = color(COLOR_EMPTY);
+                    
+                    // Fade data based on age
+                    let age = millis() - germ.timestamp;
+                    let ageAlpha = map(age, 0, DATA_FADE_TIME, 255, 100);
+                    c.setAlpha(ageAlpha);
+                    
+                    this.surface.fill(c);
+                    this.surface.rect(x * this.gridSize, y * this.gridSize, this.gridSize, this.gridSize);
+                }
+
+                // Highlight inconsistencies
+                this.surface.noFill();
+                this.surface.stroke(COLOR_INCONSISTENT);
+                this.surface.strokeWeight(2);
+                for (const pKey of this.inconsistencies) {
+                    let [x, y] = pKey.split(',').map(Number);
+                    this.surface.rect(x * this.gridSize, y * this.gridSize, this.gridSize, this.gridSize);
+                }
+            }
+
+            draw(offsetX, offsetY) {
+                this.renderSurface();
+                image(this.surface, offsetX, offsetY);
+            }
+        }
+        
+        // --- p5.js Main Functions ---
+
+        function setup() {
+            let canvas = createCanvas(CANVAS_WIDTH, CANVAS_HEIGHT);
+            canvas.parent('canvas-container');
+
+            // Initialize colors
+            COLOR_BG = color(10, 10, 20);
+            COLOR_WALL = color(70, 70, 90);
+            COLOR_EMPTY = color(0, 0, 0);
+            COLOR_SEDIMENT = color(200, 180, 50);
+            COLOR_UNKNOWN = color(25, 25, 35);
+            COLOR_INCONSISTENT = color(220, 0, 0);
+            COLOR_AGENT = color(0, 150, 255);
+            COLOR_AGENT_RANGE = color(0, 150, 255, 30);
+            COLOR_TEXT = color(230, 230, 230);
+            COLOR_TEXT_HEADER = color(0, 150, 255);
+            COLOR_PROBE = color(0, 255, 150);
+            COLOR_FAULTY_AGENT = color(255, 50, 50);
+            
+            // --- Create DOM Controls ---
+            let controlsDiv = select('#controls-container');
+            
+            // Sliders
+            sliderAgents = createSliderGroup(controlsDiv, 'Agent Count:', 1, 20, 8, 1);
+            sliderFaulty = createSliderGroup(controlsDiv, 'Faulty Agents:', 0, 10, 2, 1);
+            sliderRadius = createSliderGroup(controlsDiv, 'Sensor Radius (px):', 20, 150, 60, 5);
+            sliderSpeed = createSliderGroup(controlsDiv, 'Agent Speed:', 0.5, 5, 1, 0.5);
+            
+            // Buttons
+            let btnGroup = createDiv().parent(controlsDiv).addClass('control-group');
+            createP('Controls').parent(btnGroup).style('color', '#aaa').style('font-size', '0.75rem');
+            btnPause = createButton('Pause').parent(btnGroup).addClass('control-group button');
+            btnRestart = createButton('Restart').parent(btnGroup).addClass('control-group button').style('margin-top', '5px');
+            btnToggleFaulty = createButton('Highlight Faulty').parent(btnGroup).addClass('control-group button').style('margin-top', '5px');
+            
+            // Attach button events
+            btnPause.mousePressed(togglePause);
+            btnRestart.mousePressed(initializeSimulation);
+            btnToggleFaulty.mousePressed(toggleFaultyColor);
+            
+            // Select info divs
+            legendInfoDiv = select('#legend-info');
+            probeInfoDiv = select('#probe-info');
+
+            // --- Initialize Audio ---
+            // Suppress audio warnings
+            getAudioContext().suspend();
+            
+            blipSound = new p5.Oscillator('sine');
+            blipSound.freq(880);
+            blipSound.amp(0); // Start silent
+            blipSound.start();
+
+            errorSound = new p5.Oscillator('sawtooth');
+            errorSound.freq(120);
+            errorSound.amp(0); // Start silent
+            errorSound.start();
+            
+            // --- Start Simulation ---
+            initializeSimulation();
+        }
+        
+        // Helper to create a slider with a label
+        function createSliderGroup(parent, label, min, max, value, step) {
+            let group = createDiv().parent(parent).addClass('control-group');
+            let labelP = createP(label).parent(group);
+            let slider = createSlider(min, max, value, step).parent(group);
+            let valueP = createP(slider.value()).parent(group).style('color', '#fff');
+            slider.input(() => valueP.html(slider.value())); // Update value display
+            return slider;
+        }
+        
+        // Initializes/Resets all simulation objects
+        function initializeSimulation() {
+            caveMap = new CaveMap(GRID_WIDTH, GRID_HEIGHT, GRID_SIZE);
+            sheafKnowledge = new SheafKnowledge(GRID_WIDTH, GRID_HEIGHT, GRID_SIZE);
+            
+            agents = []; // Clear agents
+            lastInconsistencyCount = 0;
+            lastGermCount = 0;
+            
+            // Resume loop if paused
+            if (isPaused) {
+                togglePause();
+            }
+        }
+
+        /**
+         * draw() runs continuously in a loop.
+         */
+        function draw() {
+            // --- 1. Update Simulation State from Controls ---
+            updateAgentList();
+            
+            // --- 2. Update Simulation Logic ---
+            let allLocalSections = new Map();
+            if (!isPaused) {
+                for (let agent of agents) {
+                    // Don't update the agent being dragged
+                    if (agent !== draggingAgent) {
+                        agent.update();
+                    }
+                    allLocalSections.set(agent.id, agent.scan(caveMap));
+                }
+                sheafKnowledge.updateKnowledge(allLocalSections);
+            }
+            
+            // --- 3. Update UI & Interactions ---
+            updateYonedaProbe();
+            
+            // --- 4. Draw Everything to Canvas ---
+            background(COLOR_BG);
+            
+            // Draw maps
+            caveMap.draw(MAP_OFFSET.x, MAP_OFFSET.y);
+            sheafKnowledge.draw(KNOWLEDGE_OFFSET.x, KNOWLEDGE_OFFSET.y);
+            
+            // Draw map titles
+            fill(COLOR_TEXT_HEADER);
+            textSize(18);
+            noStroke();
+            textAlign(CENTER);
+            text("GROUND TRUTH (The 'Space' X)", MAP_OFFSET.x + MAP_WIDTH_PX / 2, MAP_OFFSET.y - 20);
+            text("KNOWN WORLD (Global Section \u0393(U, F))", KNOWLEDGE_OFFSET.x + MAP_WIDTH_PX / 2, KNOWLEDGE_OFFSET.y - 20);
+
+            // Draw agents
+            for (let agent of agents) {
+                agent.draw(MAP_OFFSET.x, MAP_OFFSET.y);
+                agent.draw(KNOWLEDGE_OFFSET.x, KNOWLEDGE_OFFSET.y);
+            }
+            
+            // Draw probe highlight
+            drawProbeHighlight();
+            
+            // --- 5. Update HTML Info Boxes ---
+            updateLegendHTML();
+            updateProbeHTML();
+        }
+        
+        // --- Helper: Update, Draw, and UI Functions ---
+        
+        // Syncs the agents array with the slider value
+        function updateAgentList() {
+            let desiredAgents = sliderAgents.value();
+            let desiredFaulty = sliderFaulty.value();
+            
+            while (agents.length < desiredAgents) {
+                agents.push(new Agent(
+                    agents.length,
+                    random(MAP_WIDTH_PX),
+                    random(MAP_HEIGHT_PX),
+                    MAP_WIDTH_PX,
+                    MAP_HEIGHT_PX,
+                    GRID_SIZE,
+                    agents.length < desiredFaulty // Assign faulty status
+                ));
+            }
+            while (agents.length > desiredAgents) {
+                agents.pop();
+            }
+            
+            // Update faulty status for all
+            for(let i=0; i < agents.length; i++) {
+                agents[i].isFaulty = (i < desiredFaulty);
+            }
+        }
+        
+        function updateYonedaProbe() {
+            if (mouseX > KNOWLEDGE_OFFSET.x && mouseX < KNOWLEDGE_OFFSET.x + MAP_WIDTH_PX &&
+                mouseY > KNOWLEDGE_OFFSET.y && mouseY < KNOWLEDGE_OFFSET.y + MAP_HEIGHT_PX) {
+                
+                let gx = floor((mouseX - KNOWLEDGE_OFFSET.x) / GRID_SIZE);
+                let gy = floor((mouseY - KNOWLEDGE_OFFSET.y) / GRID_SIZE);
+                yonedaProbePos = { x: gx, y: gy };
+            } else {
+                yonedaProbePos = null;
+            }
+        }
+        
+        function drawProbeHighlight() {
+            if (yonedaProbePos) {
+                let p = yonedaProbePos;
+                let px = KNOWLEDGE_OFFSET.x + p.x * GRID_SIZE;
+                let py = KNOWLEDGE_OFFSET.y + p.y * GRID_SIZE;
+                noFill();
+                stroke(COLOR_PROBE);
+                strokeWeight(3);
+                rect(px, py, GRID_SIZE, GRID_SIZE);
+            }
+        }
+        
+        function updateLegendHTML() {
+            legendInfoDiv.html(`
+                <h3>Legend & Concepts</h3>
+                <ul>
+                    <li><b>Agents (Circles):</b> Form a countable 'sigma-sieve'.</li>
+                    <li><b>Agent's Scan:</b> A 'Local Section' F(U_i).</li>
+                    <li><b>Known World Map:</b> The 'Global Section' \u0393(U, F), glued from local sections.</li>
+                    <li><b>Red Borders:</b> 'Cohomological Obstruction' (inconsistent data).</li>
+                    <li><b>Fading Data:</b> Visualizes the 'age' of computed data.</li>
+                </ul>
+                <h3>Interactions</h3>
+                <ul>
+                    <li><b>Click-drag on Ground Truth:</b> Paint walls.</li>
+                    <li><b>Click on Known World:</b> Spawn a new agent.</li>
+                    <li><b>Click-drag an Agent:</b> Toss it to a new location.</li>
+                </ul>
+            `);
+        }
+        
+        function updateProbeHTML() {
+            if (!yonedaProbePos) {
+                probeInfoDiv.html(`
+                    <h3>Yoneda Probe</h3>
+                    <p style="color: #aaa;">Mouse over the <b>Known World</b> map to activate the probe.</p>
+                `);
+                return;
+            }
+            
+            let p = yonedaProbePos;
+            let pKey = `${p.x},${p.y}`;
+            let stalk = sheafKnowledge.getStalkAt(pKey);
+            let germ = sheafKnowledge.getGermAt(pKey);
+
+            let stalkHTML = '<i>No agents (probes) at this point.</i>';
+            if (stalk.length > 0) {
+                stalkHTML = stalk.slice(0, 10).map(({agentId, data}) => 
+                    `<li>Agent ${agentId} reports: <b>${dataToStr(data)}</b></li>`
+                ).join('');
+                if (stalk.length > 10) stalkHTML += '<li>...and more</li>';
+            }
+            
+            let germStr = dataToStr(germ ? germ.data : undefined);
+            let germColor = (germ && germ.data === "inconsistent") ? '#e00000' : '#00ff96';
+            
+            probeInfoDiv.html(`
+                <h3>Yoneda Probe at p = (${p.x}, ${p.y})</h3>
+                <div style="display: flex; gap: 1rem;">
+                    <div style="flex-basis: 50%;">
+                        <b>Interface View (Stalk F<sub>p</sub>)</b>
+                        <ul style="max-height: 150px; overflow-y: auto;">${stalkHTML}</ul>
+                    </div>
+                    <div style="font-size: 2rem; display: flex; align-items: center; color: ${germColor};">\u2245</div>
+                    <div style="flex-basis: 45%;">
+                        <b>Data View (Germ [s]<sub>p</sub>)</b>
+                        <p style="font-size: 1.2rem; color: ${germColor};">
+                            <b>${germStr}</b>
+                        </p>
+                    </div>
+                </div>
+            `);
+        }
+        
+        function dataToStr(data) {
+            if (data === TYPE_EMPTY) return "Empty";
+            if (data === TYPE_WALL) return "Wall";
+            if (data === TYPE_SEDIMENT) return "Sediment";
+            if (data === "inconsistent") return "INCONSISTENT";
+            if (data === undefined || data === null) return "Unknown";
+            return String(data);
+        }
+        
+        // --- Event Handlers ---
+        
+        function togglePause() {
+            if (isPaused) {
+                loop(); // Resume p5 loop
+                btnPause.html('Pause');
+            } else {
+                noLoop(); // Pause p5 loop
+                btnPause.html('Play');
+            }
+            isPaused = !isPaused;
+        }
+        
+        function toggleFaultyColor() {
+            showFaulty = !showFaulty;
+            btnToggleFaulty.html(showFaulty ? 'Hide Faulty' : 'Highlight Faulty');
+        }
+
+        function mousePressed() {
+            // Start audio context on user gesture
+            if (getAudioContext().state !== 'running') {
+                getAudioContext().resume();
+            }
+
+            // Check if clicking on an agent
+            for (let i = agents.length - 1; i >= 0; i--) { // Loop backwards
+                let agent = agents[i];
+                if (agent.isClicked(mouseX, mouseY, MAP_OFFSET.x, MAP_OFFSET.y) ||
+                    agent.isClicked(mouseX, mouseY, KNOWLEDGE_OFFSET.x, KNOWLEDGE_OFFSET.y)) {
+                    draggingAgent = agent;
+                    return; // Stop processing
+                }
+            }
+
+            // Check if clicking on Known World to spawn agent
+            if (mouseX > KNOWLEDGE_OFFSET.x && mouseX < KNOWLEDGE_OFFSET.x + MAP_WIDTH_PX &&
+                mouseY > KNOWLEDGE_OFFSET.y && mouseY < KNOWLEDGE_OFFSET.y + MAP_HEIGHT_PX) {
+                
+                let newX = mouseX - KNOWLEDGE_OFFSET.x;
+                let newY = mouseY - KNOWLEDGE_OFFSET.y;
+                let id = agents.length;
+                let isFaulty = id < sliderFaulty.value();
+                agents.push(new Agent(id, newX, newY, MAP_WIDTH_PX, MAP_HEIGHT_PX, GRID_SIZE, isFaulty));
+            }
+        }
+
+        function mouseDragged() {
+            // If dragging an agent
+            if (draggingAgent) {
+                // Check which map we are on
+                if (mouseX > KNOWLEDGE_OFFSET.x && mouseX < KNOWLEDGE_OFFSET.x + MAP_WIDTH_PX) {
+                    draggingAgent.x = mouseX - KNOWLEDGE_OFFSET.x;
+                    draggingAgent.y = mouseY - KNOWLEDGE_OFFSET.y;
+                } else {
+                    draggingAgent.x = mouseX - MAP_OFFSET.x;
+                    draggingAgent.y = mouseY - MAP_OFFSET.y;
+                }
+                // Constrain to map bounds
+                draggingAgent.x = constrain(draggingAgent.x, 0, MAP_WIDTH_PX);
+                draggingAgent.y = constrain(draggingAgent.y, 0, MAP_HEIGHT_PX);
+                return;
+            }
+            
+            // If dragging on Ground Truth to "paint"
+            if (mouseX > MAP_OFFSET.x && mouseX < MAP_OFFSET.x + MAP_WIDTH_PX &&
+                mouseY > MAP_OFFSET.y && mouseY < MAP_OFFSET.y + MAP_HEIGHT_PX) {
+                
+                let gx = floor((mouseX - MAP_OFFSET.x) / GRID_SIZE);
+                let gy = floor((mouseY - MAP_OFFSET.y) / GRID_SIZE);
+                caveMap.setData(gx, gy, TYPE_WALL); // Paint walls
+            }
+        }
+        
+        function mouseReleased() {
+            draggingAgent = null;
+        }
+
+    </script>
+</body>
+</html>
